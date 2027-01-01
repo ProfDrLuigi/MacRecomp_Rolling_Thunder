@@ -45,6 +45,8 @@ The app uses Metal 4 for direct presentation on supported macOS 26 and later sys
 
 Standalone settings and screenshots live in `~/Library/Application Support/Rolling Thunder/`. The standalone launcher remembers the selected ROM path. **Data folder** opens the settings location in Finder. To restore the launcher after disabling it in the game menu, set `launcher=1` in `settings.ini`.
 
+<img width="1072" height="864" alt="image" src="https://github.com/user-attachments/assets/d05ccfca-2693-4336-a50c-b43100c2dbe2" />
+
 [Quiver](QUIVER.md) uses its own data directory and verifies a managed copy of your ROMs. The manifest is at the top level of the release archive.
 
 ## Credits and licensing
