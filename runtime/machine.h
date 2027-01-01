@@ -33,6 +33,10 @@ void machine_render_wide(uint32_t *rgb_out, int width);
 /* diagnostics: non-NULL if a CPU reached code that was not recompiled */
 const char *machine_error(void);
 long machine_frame_count(void);
+#ifdef __APPLE__
+enum { RT_SHOT = 1, RT_HIT = 2 };
+int machine_feedback(int *player);
+#endif
 /* widescreen game-logic patches; takes full effect from the next reset */
 void machine_set_widescreen(int on);
 void machine_set_free_roam(int on);  /* float through the levels, ignoring everything */

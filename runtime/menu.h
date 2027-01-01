@@ -10,7 +10,11 @@ enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT 
 #define PAD_NONE -1
 
 typedef struct {
-    char rom_path[1024];                     /* the player's ROMs: a folder or a zip (UTF-8) */
+    char rom_path[2048];                     /* the player's ROMs: a folder or a zip (UTF-8) */
+#ifdef __APPLE__
+    int dead_zone, sensitivity, profile, rumble;
+    int launcher_language;   /* 0 = system, 1 = English, 2 = German */
+#endif
     int input_log;                           /* write input_log.txt, for bug reports */
     int launcher;                            /* show the launcher window at the start */
     int widescreen, square_pixels, fullscreen;
@@ -29,10 +33,12 @@ typedef struct {
 
 extern Settings settings;
 
+const char *settings_folder(void);
 void settings_defaults(void);
 void settings_load(void);
 void settings_save(void);
 void bindings_defaults(void);
+bool pad_action(SDL_Gamepad *p, int action);
 
 /* what the caller must do after a menu input */
 enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096, M_EXIT = 8192, M_LOG = 16384 };

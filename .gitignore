@@ -6,7 +6,7 @@ listings/
 build/
 game/
 out/
-screenshots/
+/screenshots/
 input_log.txt
 *.ppm
 *.wav
@@ -14,3 +14,13 @@ input_log.txt
 *.dll
 *.o
 __pycache__/
+
+*.app/
+*.zip
+*.7z
+*.dylib
+*.a
+*.log
+settings.ini
+.DS_Store
+.deps/

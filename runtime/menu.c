@@ -7,6 +7,7 @@
 #include "menu.h"
 #include "video.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 Settings settings;
@@ -63,6 +64,13 @@ static void arcade_defaults(void) {
 void settings_defaults(void) {
     arcade_defaults(); settings.fullscreen = 0; settings.launcher = 1; settings.input_log = 0; settings.rom_path[0] = 0;
     bindings_defaults();
+#ifdef __APPLE__
+    settings.dead_zone = 25;
+    settings.sensitivity = 100;
+    settings.profile = 0;
+    settings.rumble = 65;
+    settings.launcher_language = 0;
+#endif
 }
 
 /* names that the game's font can show (capitals, digits, a little punctuation), at most 6 wide */
@@ -101,7 +109,22 @@ static const char *pad_label(int b) {
 }
 
 /* ---------------- settings.ini ---------------- */
-static void path(char *out, size_t n) { SDL_snprintf(out, n, "%ssettings.ini", SDL_GetBasePath() ? SDL_GetBasePath() : ""); }
+#ifdef __APPLE__
+static char profile_path[2048];
+bool settings_use_folder(const char *folder) {
+    if (!folder || !*folder || strlen(folder) >= sizeof profile_path - 1) return false;
+    SDL_snprintf(profile_path, sizeof profile_path, "%s/", folder);
+    return SDL_CreateDirectory(profile_path);
+}
+#endif
+const char *settings_folder(void) {
+#ifdef __APPLE__
+    return profile_path;
+#else
+    return SDL_GetBasePath() ? SDL_GetBasePath() : "";
+#endif
+}
+static void path(char *out, size_t n) { SDL_snprintf(out, n, "%ssettings.ini", settings_folder()); }
 static int pad_from_string(const char *s) {
     if (!strcmp(s, "none")) return PAD_NONE;
     if (!strcmp(s, "lefttrigger")) return PAD_LT;
@@ -118,12 +141,19 @@ static const char *pad_to_string(int b) {
 }
 void settings_load(void) {
     settings_defaults();
-    char p[1100]; path(p, sizeof p);
+    char p[2100]; path(p, sizeof p);
     FILE *f = fopen(p, "r"); if (!f) return;
-    char line[1200], name[64], val[1100];
+    char line[2200], name[64], val[2048];
     while (fgets(line, sizeof line, f)) {
-        if (line[0] == '#' || sscanf(line, " %63[^=]=%1099[^\r\n]", name, val) != 2) continue;
+        if (line[0] == '#' || sscanf(line, " %63[^=]=%2047[^\r\n]", name, val) != 2) continue;
         if (!strcmp(name, "rom_path")) SDL_strlcpy(settings.rom_path, val, sizeof settings.rom_path);
+#ifdef __APPLE__
+        else if (!strcmp(name, "dead_zone")) settings.dead_zone = SDL_clamp(atoi(val), 0, 60);
+        else if (!strcmp(name, "sensitivity")) settings.sensitivity = SDL_clamp(atoi(val), 50, 200);
+        else if (!strcmp(name, "launcher_language")) settings.launcher_language = SDL_clamp(atoi(val), 0, 2);
+        else if (!strcmp(name, "rumble")) settings.rumble = SDL_clamp(atoi(val), 0, 100);
+        else if (!strcmp(name, "profile")) settings.profile = SDL_clamp(atoi(val), 0, 3);
+#endif
         else if (!strcmp(name, "input_log")) settings.input_log = atoi(val) != 0;
         else if (!strcmp(name, "launcher")) settings.launcher = atoi(val) != 0;
         else if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
@@ -149,12 +179,17 @@ void settings_load(void) {
     fclose(f);
 }
 void settings_save(void) {
-    char p[1100]; path(p, sizeof p);
+    char p[2100]; path(p, sizeof p);
     FILE *f = fopen(p, "w"); if (!f) return;
     fprintf(f, "# Recomp Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
     fprintf(f, "# where the ROMs are (a folder or a zip), and 1 = show the launcher first\n");
     if (settings.rom_path[0]) fprintf(f, "rom_path=%s\n", settings.rom_path);
     fprintf(f, "launcher=%d\n", settings.launcher);
+#ifdef __APPLE__
+    fprintf(f, "launcher_language=%d\n", settings.launcher_language);
+    fprintf(f, "dead_zone=%d\nsensitivity=%d\nprofile=%d\nrumble=%d\n",
+            settings.dead_zone, settings.sensitivity, settings.profile, settings.rumble);
+#endif
     fprintf(f, "# 1 = write input_log.txt (settings and buttons pressed), to send with a bug report\ninput_log=%d\n", settings.input_log);
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
     fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);

@@ -1,0 +1,174 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Rolling Thunder (macOS)",
+  "repo": "ProfDrLuigi/MacRecomp_Rolling_Thunder",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Rolling Thunder (Arcade, revision 3)",
+      "help": "Select your own complete MAME rthunder set. All 28 ROMs are checked by size and CRC-32.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip",
+            "7z"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "Rolling Thunder.app"
+    ],
+    "args": [
+      "--prepare",
+      "--prepare-only={input:game}",
+      "--data-root={data}"
+    ],
+    "keeps_copy": true,
+    "done": [
+      "{data}/roms/rt3_1b.9c",
+      "{data}/roms/rt3_3.12d",
+      "{data}/roms/rt3_2b.12c",
+      "{data}/roms/rt3_4.6b",
+      "{data}/roms/rt3_19.k1",
+      "{data}/roms/rt3_20.m1",
+      "{data}/roms/rt1_17.f1",
+      "{data}/roms/rt1_18.h1",
+      "{data}/roms/cus60-60a1.mcu",
+      "{data}/roms/rt1_21.f3",
+      "{data}/roms/rt2_22.h3",
+      "{data}/roms/rt1_7.7r",
+      "{data}/roms/rt1_8.7s",
+      "{data}/roms/rt1_5.4r",
+      "{data}/roms/rt1_6.4s",
+      "{data}/roms/rt1_9.12h",
+      "{data}/roms/rt1_10.12k",
+      "{data}/roms/rt1_11.12l",
+      "{data}/roms/rt1_12.12m",
+      "{data}/roms/rt1_13.12p",
+      "{data}/roms/rt1_14.12r",
+      "{data}/roms/rt1_15.12t",
+      "{data}/roms/rt1_16.12u",
+      "{data}/roms/rt1-1.3r",
+      "{data}/roms/rt1-2.3s",
+      "{data}/roms/rt1-3.4v",
+      "{data}/roms/rt1-4.5v",
+      "{data}/roms/rt1-5.6u"
+    ]
+  },
+  "start": {
+    "program": [
+      "Rolling Thunder.app"
+    ],
+    "args": [
+      "--play",
+      "--data-root={data}"
+    ]
+  },
+  "system": {
+    "macos": {
+      "version": "11.0",
+      "graphics": {
+        "metal": "2"
+      }
+    }
+  },
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/roms"
+      }
+    ],
+    "screenshots": [
+      {
+        "path": "{data}/screenshots"
+      }
+    ]
+  },
+  "saves": [
+    "{data}/settings.ini"
+  ],
+  "settings": [
+    {
+      "id": "display",
+      "label": "Window mode",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Windowed",
+          "args": [
+            "--windowed"
+          ]
+        },
+        {
+          "label": "Fullscreen",
+          "args": [
+            "--fullscreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Arcade (4:3)",
+          "args": [
+            "--arcade"
+          ]
+        },
+        {
+          "label": "Widescreen (16:9)",
+          "args": [
+            "--wide"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "filter",
+      "label": "CRT filter",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": [
+            "--crt=0"
+          ]
+        },
+        {
+          "label": "Scanlines",
+          "args": [
+            "--crt=1"
+          ]
+        },
+        {
+          "label": "Arcade monitor",
+          "args": [
+            "--crt=2"
+          ]
+        },
+        {
+          "label": "Curved",
+          "args": [
+            "--crt=3"
+          ]
+        }
+      ]
+    }
+  ],
+  "exit_codes": {
+    "1": "The app could not open the data folder or initialise the display. Check access to the game data directory.",
+    "2": "The arcade ROM set could not be loaded. Select a complete revision 3 rthunder set and run setup again."
+  }
+}

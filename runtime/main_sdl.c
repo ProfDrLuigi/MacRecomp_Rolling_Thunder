@@ -11,7 +11,7 @@
  *   F4            arcade pixel shape / square pixels
  *   F5            widescreen 16:9 on/off (restarts the game)
  *   F6            CRT filter: off / scanlines / arcade monitor / curved monitor
- *   F12           save a screenshot (screenshots folder next to the program)
+ *   F12           save a screenshot (screenshots folder in the data directory)
  */
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -22,15 +22,27 @@
 #include "menu.h"
 #include "crt.h"
 #include "upload.h"
+#ifdef __APPLE__
+#include "Mac.h"
+#else
 #include "launcher.h"
+#endif
 #include "romset.h"
 #include "buttons.h"
 #include "video.h"
 
-#define TITLE "Recomp Thunder"
+#define TITLE "Rolling Thunder"
 #define WIDE_W 384      /* 16:9 with the arcade monitor's pixel shape: 384 x 224 */
 
 static SDL_Gamepad *pads[2];
+#ifdef __APPLE__
+// The frame worker records feedback. SDL gamepad calls stay on the main thread.
+static unsigned feedback[2];
+static int stick_threshold(void) {
+    int dead = settings.dead_zone * 32767 / 100;
+    return dead + (32767 - dead) * 35 / settings.sensitivity;
+}
+#endif
 
 /* The session's inputs, for bug reports: replays it exactly (headless <roms> <frames> <dump_every> input_log.txt).
    Always kept in memory, from the last reset on; written to input_log.txt only while INPUT LOG is on in the settings,
@@ -49,8 +61,8 @@ static void log_put(const char *f, ...) {
 static void log_switch(void) {      /* follow the setting */
     if (!settings.input_log) { if (log_file) fclose(log_file); log_file = NULL; return; }
     if (log_file) return;
-    char path[1100];
-    SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+    char path[2100];
+    SDL_snprintf(path, sizeof path, "%sinput_log.txt", settings_folder());
     if ((log_file = fopen(path, "w"))) { fwrite(log_text, 1, log_n, log_file); fflush(log_file); }
 }
 static void input_log_open(void) {  /* a new session: replays need the same mode and DIP switches */
@@ -74,7 +86,7 @@ static void timing_note(double ema) {
     memset(&tick, 0, sizeof tick);
 }
 static void timing_write(SDL_Renderer *ren, double ema, int locked) {
-    char p[1100]; SDL_snprintf(p, sizeof p, "%stiming.txt", SDL_GetBasePath() ? SDL_GetBasePath() : ""); FILE *f = fopen(p, "a"); if (!f) return;
+    char p[2100]; SDL_snprintf(p, sizeof p, "%stiming.txt", settings_folder()); FILE *f = fopen(p, "a"); if (!f) return;
     fprintf(f, "== %s, %s, screen %.3f Hz, %s, crt %d, wide %d: %ld updates, %ld late, %ld extra frames, %ld times sound ran out, slowest game frame %.2f ms, slowest draw %.2f ms\n",
         TIMING_LOG, SDL_GetRendererName(ren), ema > 0 ? 1e9 / ema : 0, locked ? "locked" : "timer", settings.crt, widescreen, nshown, nlate, nextra, nempty, worst_game, worst_draw);
     for (int i = 0; i < nslow; i++) fprintf(f, "slow events at %.3f: %.1f ms, next type %x\n", slows[i].at, slows[i].ms, slows[i].next);
@@ -92,9 +104,15 @@ static void run_frame_logged(uint32_t bits, float *audio) {
     }
     machine_set_inputs(bits);
     machine_run_frame(audio);
+#ifdef __APPLE__
+    int player;
+    int event = machine_feedback(&player);
+    if (event > feedback[player]) feedback[player] = event;
+#endif
 }
 
 static void open_pad(SDL_JoystickID id) {
+    for (int i = 0; i < 2; i++) if (pads[i] && SDL_GetGamepadID(pads[i]) == id) return;
     for (int i = 0; i < 2; i++) if (!pads[i]) { pads[i] = SDL_OpenGamepad(id); return; }
 }
 static void close_pad(SDL_JoystickID id) {
@@ -109,7 +127,9 @@ static bool pad_down(SDL_Gamepad *p, int b) {
     if (b == PAD_RT) return SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
     return SDL_GetGamepadButton(p, (SDL_GamepadButton)b);
 }
-static bool pad_action(SDL_Gamepad *p, int a) { return pad_down(p, settings.pad[a][0]) || pad_down(p, settings.pad[a][1]); }
+bool pad_action(SDL_Gamepad *p, int a) {
+    return pad_down(p, settings.pad[a][0]) || pad_down(p, settings.pad[a][1]);
+}
 
 static bool key_action(const bool *k, int a) {
     return (settings.key[a][0] && k[settings.key[a][0]]) || (settings.key[a][1] && k[settings.key[a][1]]);
@@ -146,7 +166,11 @@ static uint32_t coin_start_frame(void) {                  /* once per game frame
 static uint32_t pad_bits(SDL_Gamepad *p, int player) {
     if (!p) return 0;
     uint32_t b = 0; int s = player ? 6 : 0;
+#ifdef __APPLE__
+    const int dz = stick_threshold();
+#else
     const int dz = 12000;
+#endif
     int ax = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), ay = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
     if (pad_action(p, A_LEFT) || ax < -dz)  b |= IN_P1_LEFT << s;
     if (pad_action(p, A_RIGHT) || ax > dz)  b |= IN_P1_RIGHT << s;
@@ -175,7 +199,11 @@ static uint32_t read_inputs(void) {
 
 /* menu navigation from a gamepad: D-pad or stick with auto-repeat, A = OK, B = back, Y = clear */
 static int pad_nav_dir(SDL_Gamepad *p) {
+#ifdef __APPLE__
+    const int dz = stick_threshold();
+#else
     const int dz = 20000;
+#endif
     int ax = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), ay = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
     if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_UP) || ay < -dz) return NAV_UP;
     if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ay > dz) return NAV_DOWN;
@@ -223,16 +251,27 @@ static double choose_vsync(SDL_Window *win, SDL_Renderer *ren, bool *ok, bool *e
 }
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+    int result = mac_startup(argc, argv);
+    if (result >= 0) return result;
+    SDL_SetAppMetadata(TITLE, "1.0.0", "de.slsoft.macrecomp.rollingthunder");
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1;
     }
+#ifdef __APPLE__
+    const char *rompath = settings.rom_path;
+    if (!mac_show_launcher()) { SDL_Quit(); return 0; }
+    const char *e = machine_init(rompath);
+#else
     /* ROMs: a folder or a zip. First argument, else the remembered place, else "roms" or rthunder.zip next to the program */
     settings_load();
     const char *rompath = settings.rom_path, *e = NULL;
     char msg[512];
     if (argc > 1) rompath = argv[1];
     else {
-        const char *base = SDL_GetBasePath() ? SDL_GetBasePath() : "";
+        const char *base = settings_folder();
         bool found = romset_open(settings.rom_path, msg, sizeof msg);
         for (int i = 0; i < 2 && !found; i++) {
             char p[1024]; SDL_snprintf(p, sizeof p, "%s%s", base, i ? "rthunder.zip" : "roms");
@@ -241,14 +280,27 @@ int main(int argc, char **argv) {
         if (settings.launcher || !found) { if (!launcher_run()) { SDL_Quit(); return 0; } }
     }
     e = machine_init(rompath);
+#endif
     if (e) {
+#ifdef __APPLE__
+        mac_error(e);
+        SDL_Quit();
+        return 2;
+#else
         char full[1400];
         SDL_snprintf(full, sizeof full, "%s\n\n%s", e, rompath);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, full, NULL);
         return 1;
+#endif
     }
 
     SDL_Window *win = NULL; SDL_Renderer *ren = NULL;
+#ifdef __APPLE__
+    win = SDL_CreateWindow(TITLE, 960, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (win) ren = SDL_CreateRenderer(win, "metal");
+    if (!ren) { mac_error(SDL_GetError()); SDL_Quit(); return 1; }
+    mac_game_window(win);
+#else
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()); if (scale < 1) scale = 1;   /* same size to the eye at any scaling */
     SDL_Rect room; int win_w = (int)(1280 * scale), win_h = (int)(720 * scale);
     if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &room) && (win_w > room.w || win_h > room.h - 40)) { win_w = 1280; win_h = 720; }
@@ -256,9 +308,11 @@ int main(int argc, char **argv) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, SDL_GetError(), NULL); return 1;
     }
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#endif
     SDL_SetWindowMinimumSize(win, 288, 216);
     SDL_HideCursor();   /* no mouse pointer over the game (it reappears outside the window) */
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDE_W * 2, VIDEO_H);
+    if (!tex) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, SDL_GetError(), win); SDL_Quit(); return 1; }
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
 
     SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, AUDIO_RATE };
@@ -275,6 +329,12 @@ int main(int argc, char **argv) {
     machine_set_quick_controls(settings.quick_controls);
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
+#ifdef __APPLE__
+    int pad_count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&pad_count);
+    for (int i = 0; i < pad_count; ++i) open_pad(ids[i]);
+    SDL_free(ids);
+#endif
     input_log_open();
     ahead.go = SDL_CreateSemaphore(0); ahead.done = SDL_CreateSemaphore(0);
     if (ahead.go && ahead.done) ahead.thread = SDL_CreateThread(ahead_main, "next frame", NULL);
@@ -312,8 +372,15 @@ int main(int argc, char **argv) {
             TIMING({ Uint64 n = SDL_GetTicksNS(); if (n - e1 > 5000000 && nslow < 40) slows[nslow++] = (Slow){ e1 / 1e9f, (n - e1) / 1e6f, ev.type }; e1 = n; })
             switch (ev.type) {
             case SDL_EVENT_QUIT: running = false; break;
+#ifdef __APPLE__
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running = false; break;
+#endif
             case SDL_EVENT_WINDOW_DISPLAY_CHANGED: case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: case SDL_EVENT_WINDOW_RESTORED: re_vsync = true; break;
-            case SDL_EVENT_RENDER_TARGETS_RESET: case SDL_EVENT_RENDER_DEVICE_RESET: crt_reset(); upload_reset(); tex_old = true; break;
+            case SDL_EVENT_RENDER_TARGETS_RESET: case SDL_EVENT_RENDER_DEVICE_RESET:
+#ifdef __APPLE__
+                mac_metal_close();
+#endif
+                crt_reset(); upload_reset(); tex_old = true; break;
             case SDL_EVENT_GAMEPAD_ADDED: open_pad(ev.gdevice.which); break;
             case SDL_EVENT_GAMEPAD_REMOVED: close_pad(ev.gdevice.which); break;
             case SDL_EVENT_KEY_DOWN:
@@ -347,8 +414,8 @@ int main(int argc, char **argv) {
                 else if (ev.key.scancode == SDL_SCANCODE_F6) { settings.crt = (settings.crt + 1) % 4; settings_save(); }
                 else if (ev.key.scancode == SDL_SCANCODE_F12) {
                     /* save the game's own frame, enlarged 2x, as a BMP */
-                    char dir[1024], path[1200];
-                    SDL_snprintf(dir, sizeof dir, "%sscreenshots", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+                    char dir[2100], path[2200];
+                    SDL_snprintf(dir, sizeof dir, "%sscreenshots", settings_folder());
                     SDL_CreateDirectory(dir);
                     int sw = widescreen ? WIDE_W : VIDEO_W;
                     SDL_Surface *src = SDL_CreateSurfaceFrom(sw, VIDEO_H, SDL_PIXELFORMAT_XRGB8888, fb, sw * 4);
@@ -525,6 +592,12 @@ int main(int argc, char **argv) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, TITLE, machine_error(), win);
         }
 
+#ifdef __APPLE__
+        for (int i = 0; i < 2; ++i) {
+            if (feedback[i] && pads[i] && !paused && !menu_is_open()) mac_rumble(pads[i], feedback[i]);
+            feedback[i] = 0;
+        }
+#endif
         int vw = widescreen ? WIDE_W : VIDEO_W;
         bool fresh = redraw || picture || menu_is_open();
         TIMING(Uint64 d0 = SDL_GetTicksNS();)
@@ -533,8 +606,7 @@ int main(int argc, char **argv) {
             redraw = menu_is_open();        /* once more after the menu closes */
         }
         picture = false; if (fresh) tex_old = true;
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-        SDL_RenderClear(ren);
+
         int ww, wh; SDL_GetCurrentRenderOutputSize(ren, &ww, &wh);
         /* the arcade monitor shows 288x224 as 4:3, so each pixel is 1.037 times wider than tall */
         float aspect = settings.square_pixels ? (float)vw / VIDEO_H : (4.0f / 3.0f) * vw / VIDEO_W;
@@ -542,7 +614,18 @@ int main(int argc, char **argv) {
         if (dh > wh) { dh = (float)wh; dw = dh * aspect; }
         SDL_FRect dst = { (ww - dw) / 2, (wh - dh) / 2, dw, dh };
         SDL_FRect srcf = { 0, 0, (float)vw * 2, (float)VIDEO_H };
-        if (!crt_draw(ren, fbx, vw * 2, VIDEO_H, dst, settings.crt, fresh)) {
+        bool presented = false;
+#ifdef __APPLE__
+        if (!settings.crt) {
+            crt_reset();
+            presented = mac_metal_present(ren, fbx, vw * 2, VIDEO_H, dst);
+        }
+#endif
+        if (!presented) {
+            SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+            SDL_RenderClear(ren);
+        }
+        if (!presented && !crt_draw(ren, fbx, vw * 2, VIDEO_H, dst, settings.crt, fresh)) {
             if (tex_old) { upload(ren, tex, fbx, vw * 2, VIDEO_H); tex_old = false; }
             SDL_RenderTexture(ren, tex, &srcf, &dst);
         }
@@ -553,7 +636,7 @@ int main(int argc, char **argv) {
             ahead.running = true; SDL_SignalSemaphore(ahead.go);
         }
         TIMING(Uint64 s0 = SDL_GetTicksNS(); tick.draw = (s0 - d0) / 1e6f;)
-        SDL_RenderPresent(ren);
+        if (!presented) SDL_RenderPresent(ren);
         TIMING(tick.show = (SDL_GetTicksNS() - s0) / 1e6f;)
         {   /* measure the real refresh interval (ignores outliers such as window drags) */
             Uint64 t = SDL_GetTicksNS();
@@ -582,6 +665,10 @@ int main(int argc, char **argv) {
     if (ahead.running) SDL_WaitSemaphore(ahead.done);
     if (ahead.thread) { ahead.quit = true; SDL_SignalSemaphore(ahead.go); SDL_WaitThread(ahead.thread, NULL); }
     TIMING(timing_write(ren, present_ema_ns, locked);)
+#ifdef __APPLE__
+    mac_metal_close();
+    for (int i = 0; i < 2; ++i) if (pads[i]) SDL_CloseGamepad(pads[i]);
+#endif
     if (audio) SDL_DestroyAudioStream(audio);
     if (log_file) fclose(log_file);
     SDL_Quit();

@@ -12,7 +12,7 @@
 #define WR8 WR8_6301
 #define RD16 RD16_6301
 #define WR16 WR16_6301
-#define D D_6301
+#undef D
 #define setD setD_6301
 #undef C_BHI
 #undef C_BLS
@@ -591,6 +591,28 @@ int machine_render_halves(uint32_t *left, uint32_t *right, int width) {
 }
 const char *machine_error(void) { return err[0] ? err : NULL; }
 long machine_frame_count(void) { return frame; }
+#ifdef __APPLE__
+// Read the active player's ammunition and health once per simulated frame.
+// Only falling edges during play count. Rearming and respawning are silent.
+int machine_feedback(int *player) {
+    static int last_player = -1, ammo, health;
+    static long last_frame;
+    int current = shared[0x1601] & 1;
+    int next_ammo = (shared[0x16ca] << 8) | shared[0x16cb];
+    int next_health = shared[0x16c1];
+    int event = 0;
+    if (shared[0x1602] == 6 && shared[0x1604] == 8 && current == last_player && frame == last_frame + 1) {
+        if (health == 0x40 && next_health < health) event = RT_HIT;
+        else if (next_ammo < ammo && next_health == 0x40) event = RT_SHOT;
+    }
+    last_player = current;
+    last_frame = frame;
+    health = next_health;
+    ammo = next_ammo;
+    *player = current;
+    return event;
+}
+#endif
 void machine_set_widescreen(int on) { rt_widescreen = on ? 1 : 0; }
 /* Is the character at X on the back plane, behind a wire fence or prison bars, with a balcony overhead?
    (tile addresses worked out as the game does in sub_9324; the fence is a checkerboard of tiles

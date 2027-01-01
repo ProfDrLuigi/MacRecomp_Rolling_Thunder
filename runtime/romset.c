@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef __APPLE__
+#include <archive.h>
+#include <archive_entry.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -85,6 +89,56 @@ static void each_file(const char *dir, Each fn, void *u) {
 #endif
 }
 
+#ifdef __APPLE__
+/* The system archive reader handles both ZIP and solid 7z. Entry names never
+ * become output paths. Bad, encrypted and incomplete archives fail closed. */
+static void scan_zip(const char *path, int by_name) {
+    (void)by_name;
+    struct archive *reader = archive_read_new();
+    if (!reader) { damaged = 1; return; }
+    archive_read_support_format_zip(reader);
+    archive_read_support_format_7zip(reader);
+    int status = archive_read_open_filename(reader, path, 65536);
+    struct archive_entry *entry;
+    unsigned entries = 0;
+    while (status == ARCHIVE_OK && (status = archive_read_next_header(reader, &entry)) == ARCHIVE_OK) {
+        if (++entries > 4096 || archive_entry_is_encrypted(entry) == 1) break;
+        int64_t size = archive_entry_size(entry);
+        if (archive_entry_filetype(entry) != AE_IFREG || size <= 0 || size > 65536) continue;
+        uint8_t *bytes = malloc((size_t)size);
+        if (!bytes) break;
+        size_t used = 0;
+        while (used < (size_t)size) {
+            ssize_t n = archive_read_data(reader, bytes + used, (size_t)size - used);
+            if (n <= 0) break;
+            used += (size_t)n;
+        }
+        uint8_t extra;
+        if (used != (size_t)size || archive_read_data(reader, &extra, 1) != 0) {
+            free(bytes);
+            break;
+        }
+        int index = which("", (uint32_t)size, crc32_of(bytes, used), 0);
+        if (index >= 0) data[index] = bytes;
+        else free(bytes);
+    }
+    if (status != ARCHIVE_EOF) damaged = 1;
+    archive_read_free(reader);
+}
+
+int romset_export(const char *folder) {
+    if (count() != ROMSET_COUNT) return 0;
+    for (int i = 0; i < ROMSET_COUNT; ++i) {
+        char path[2048];
+        if (snprintf(path, sizeof path, "%s/%s", folder, chips[i].name) >= (int)sizeof path) return 0;
+        FILE *out = fopen(path, "wbx");
+        if (!out) return 0;
+        int ok = fwrite(data[i], 1, chips[i].size, out) == chips[i].size;
+        if (fclose(out) || !ok) return 0;
+    }
+    return 1;
+}
+#else
 /* ---------------- unpacking (RFC 1951) ---------------- */
 typedef struct { const uint8_t *in; size_t n, at; uint32_t bits; int have, bad; uint8_t *out; size_t cap, len; } Inf;
 typedef struct { uint16_t cnt[16], sym[288]; } Huff;
@@ -178,6 +232,7 @@ static void scan_zip(const char *path, int by_name) {
     }
     free(z);
 }
+#endif
 static void look_at_file(const char *path, void *by_name) {
     size_t n; uint8_t *b = read_all(path, 0x10000, &n); if (!b) return;   /* no chip is bigger */
     int i = which(path, (uint32_t)n, crc32_of(b, n), *(int *)by_name);
@@ -185,11 +240,18 @@ static void look_at_file(const char *path, void *by_name) {
 }
 static void look_for_zip(const char *path, void *u) {       /* a folder that holds rthunder.zip itself */
     const char *b = base_name(path); size_t l = strlen(b);
+#ifdef __APPLE__
+    if (same_name(b, "rthunder.7z")) scan_zip(path, 0);
+#endif
     if (l > 10 && same_name(b + l - 4, ".zip")) { char s[9] = {0}; memcpy(s, b, 8); if (same_name(s, "rthunder")) scan_zip(path, *(int *)u); }
 }
 
 int romset_open(const char *path_in, char *msg, size_t mn) {
-    char path[2048], dir[2048]; snprintf(path, sizeof path, "%s", path_in);
+    char path[2048], dir[2048];
+    if (snprintf(path, sizeof path, "%s", path_in) >= (int)sizeof path) {
+        snprintf(msg, mn, "The ROM path is too long.");
+        return 0;
+    }
     size_t l = strlen(path); while (l > 1 && (path[l - 1] == '/' || path[l - 1] == '\\') && path[l - 2] != ':') path[--l] = 0;
     romset_free();
     if (!l) { snprintf(msg, mn, "No ROMs chosen yet."); return 0; }
@@ -199,15 +261,37 @@ int romset_open(const char *path_in, char *msg, size_t mn) {
         if (!f) { snprintf(msg, mn, "That file or folder can't be found."); return 0; }
         size_t got = fread(h, 1, 4, f); fclose(f); (void)got;
         if (!memcmp(h, "PK", 2)) zip = 1;
+#ifdef __APPLE__
+        else if (!memcmp(h, "7z\xBC\xAF", 4)) zip = 1;
+        else { snprintf(msg, mn, "Choose a ZIP, 7z or folder."); return 0; }
+#else
         else if (!memcmp(h, "7z\xBC\xAF", 4) || !memcmp(h, "Rar!", 4)) { snprintf(msg, mn, "7z and RAR files can't be read. Unpack it and choose the folder, or make a normal zip."); return 0; }
+#endif
         snprintf(dir, sizeof dir, "%s", path); char *b = (char *)base_name(dir);
         if (b == dir) snprintf(dir, sizeof dir, "."); else if (b - dir > 1 && b[-2] != ':') b[-1] = 0; else *b = 0;
         if (!zip) { snprintf(path, sizeof path, "%s", dir); folder = 1; }       /* one of the ROM files: use its folder */
     } else snprintf(dir, sizeof dir, "%s", path);
-    for (int by_name = 0; by_name < 2 && count() < ROMSET_COUNT; by_name++) {
+#ifdef __APPLE__
+    // Only the verified revision may be passed to the native code generator.
+    int passes = 1;
+#else
+    int passes = 2;
+#endif
+    for (int by_name = 0; by_name < passes && count() < ROMSET_COUNT; by_name++) {
         if (zip) scan_zip(path, by_name); else each_file(path, look_at_file, &by_name);
-        if (count() < ROMSET_COUNT && (!zip || count())) each_file(dir, look_for_zip, &by_name);   /* split sets: the rest is in the parent's zip */
+#ifdef __APPLE__
+        if (!zip && count() < ROMSET_COUNT) each_file(dir, look_for_zip, &by_name);
+#else
+        if (count() < ROMSET_COUNT && (!zip || count())) each_file(dir, look_for_zip, &by_name);
+#endif   /* split sets: the rest is in the parent's zip */
     }
+#ifdef __APPLE__
+    if (damaged) {
+        snprintf(msg, mn, "The archive is damaged, encrypted or unsupported.");
+        romset_free();
+        return 0;
+    }
+#endif
     int n = count(), mods = 0;
     if (n == ROMSET_COUNT) {
         for (int i = 0; i < ROMSET_COUNT; i++) mods += modified[i];
@@ -221,8 +305,8 @@ int romset_open(const char *path_in, char *msg, size_t mn) {
         if (!data[i] && listed < 3) { size_t m = strlen(miss); snprintf(miss + m, sizeof miss - m, "%s%s", listed++ ? ", " : "", chips[i].name); }
     }
     if (ROMSET_COUNT - n > listed) { size_t m = strlen(miss); snprintf(miss + m, sizeof miss - m, " and %d more", ROMSET_COUNT - n - listed); }
-    if (damaged) snprintf(msg, mn, "This zip looks damaged or password-protected. Can't read %s.", miss);
-    else if (n < 4) snprintf(msg, mn, "No Rolling Thunder ROMs found %s.", zip ? "in this zip" : "in this folder");
+    if (damaged) snprintf(msg, mn, "This archive looks damaged or password-protected. Can't read %s.", miss);
+    else if (n < 4) snprintf(msg, mn, "No Rolling Thunder ROMs found %s.", zip ? "in this archive" : "in this folder");
     else if (prog_missing && n >= 14) snprintf(msg, mn, "This is a different version of the game. It needs revision 3 (MAME's \"rthunder\"). Missing: %s.", miss);
     else snprintf(msg, mn, "Some ROM files are missing: %s.", miss);
     romset_free();
